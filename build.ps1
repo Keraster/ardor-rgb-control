@@ -4,6 +4,8 @@ if (!(Test-Path -LiteralPath $compiler)) { throw '.NET Framework 4.x C# compiler
 $destination = Join-Path $PSScriptRoot 'dist'
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
 $executable = Join-Path $destination 'ArdorRgbControl.exe'
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:$executable (Join-Path $PSScriptRoot 'ArdorRgbControl.cs')
+$sources = @('ArdorRgbControl.cs', 'Program.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll /out:$executable $sources
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
 Write-Output $executable
+

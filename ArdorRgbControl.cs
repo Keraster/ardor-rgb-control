@@ -14,14 +14,18 @@ namespace ArdorRgbControl
     internal sealed class MonitorConnection : IDisposable
     {
         internal const byte RgbCode = 0xD2;
+        internal const byte ModeCode = 0xD0;
+        internal const byte ColorCode = 0xD1;
         private const string ExpectedCapabilities = "(prot(monitor)type(lcd)MStarcmds(01 02 03 07 0C E3 F3)vcp(02 04 05 08 10 12 14(05 08 0B 0C) 16 18 1A 52 60( 11 12 0F 10) AA(01 02) AC AE B2 B6 C6 C8 C9 D6(01 04 05) DC(00 02 03 05 ) DF FD)mccs_ver(2.1)mswhql(1))";
         private Native.PhysicalMonitor[] monitors;
+        private IntPtr logicalMonitor;
 
         private MonitorConnection(Native.PhysicalMonitor[] found) { monitors = found; }
 
         internal static MonitorConnection Open()
         {
             List<Native.PhysicalMonitor> found = new List<Native.PhysicalMonitor>();
+            IntPtr targetMonitor = IntPtr.Zero;
             Exception enumerationError = null;
             Native.EnumMonitorProc callback = delegate(IntPtr monitor, IntPtr dc, IntPtr rect, IntPtr data)
             {
@@ -46,12 +50,14 @@ namespace ArdorRgbControl
                     Native.PhysicalMonitor[] group = new Native.PhysicalMonitor[count];
                     if (!Native.GetPhysicalMonitorsFromHMONITOR(monitor, count, group)) throw Native.LastError();
                     found.AddRange(group);
+                    targetMonitor = monitor;
                     return true;
                 }
                 catch (Exception error) { enumerationError = error; return false; }
             };
             bool enumerated = Native.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, callback, IntPtr.Zero);
             MonitorConnection connection = new MonitorConnection(found.ToArray());
+            connection.logicalMonitor = targetMonitor;
             try
             {
                 if (enumerationError != null) throw enumerationError;
@@ -84,9 +90,46 @@ namespace ArdorRgbControl
 
         internal uint Read()
         {
+            return ReadFeature(RgbCode, 100);
+        }
+
+        internal uint ReadColor() { return ReadFeature(ColorCode, 8); }
+        internal uint ReadMode() { return ReadFeature(ModeCode, 5); }
+
+        internal Rectangle Bounds
+        {
+            get
+            {
+                Native.MonitorInfo info = new Native.MonitorInfo();
+                info.Size = (uint)Marshal.SizeOf(typeof(Native.MonitorInfo));
+                if (!Native.GetMonitorInfo(logicalMonitor, ref info)) throw Native.LastError();
+                return Rectangle.FromLTRB(info.Monitor.Left, info.Monitor.Top, info.Monitor.Right, info.Monitor.Bottom);
+            }
+        }
+
+        internal LightSettings ReadSettings()
+        {
+            LightSettings settings = new LightSettings { Power = Read(), Color = ReadColor(), Mode = ReadMode() };
+            if (settings.Color < 1 || settings.Mode < 1)
+                throw new InvalidOperationException("Неожиданное состояние цвета или режима подсветки.");
+            return settings;
+        }
+
+        internal void Restore(LightSettings settings)
+        {
+            // Values originate from this connection's validated snapshot, including presets not exposed in the UI.
+            List<Exception> errors = new List<Exception>();
+            try { SetFeature(ColorCode, 8, settings.Color); } catch (Exception e) { errors.Add(e); }
+            try { SetFeature(ModeCode, 5, settings.Mode); } catch (Exception e) { errors.Add(e); }
+            try { SetFeature(RgbCode, 100, settings.Power); } catch (Exception e) { errors.Add(e); }
+            if (errors.Count > 0) throw new AggregateException("Не удалось полностью восстановить прежнюю подсветку.", errors);
+        }
+
+        private uint ReadFeature(byte code, uint expectedMaximum)
+        {
             uint type, current, maximum;
-            if (!Native.GetVCPFeatureAndVCPFeatureReply(Handle, RgbCode, out type, out current, out maximum)) throw Native.LastError();
-            if (type != 1 || maximum != 100 || current > 100)
+            if (!Native.GetVCPFeatureAndVCPFeatureReply(Handle, code, out type, out current, out maximum)) throw Native.LastError();
+            if (type != 1 || maximum != expectedMaximum || current > expectedMaximum)
                 throw new InvalidOperationException("Ответ RGB-параметра отличается от проверенного. Команда не отправлена.");
             return current;
         }
@@ -94,13 +137,30 @@ namespace ArdorRgbControl
         internal uint Set(bool enabled)
         {
             uint target = enabled ? 100u : 0u;
-            if (Read() == target) return target;
-            if (!Native.SetVCPFeature(Handle, RgbCode, target)) throw Native.LastError();
+            return SetFeature(RgbCode, 100, target);
+        }
+
+        internal uint SetColor(uint color)
+        {
+            if (color < 1 || color > 7) throw new ArgumentOutOfRangeException("color");
+            return SetFeature(ColorCode, 8, color);
+        }
+
+        internal uint SetMode(uint mode)
+        {
+            if (mode < 1 || mode > 5) throw new ArgumentOutOfRangeException("mode");
+            return SetFeature(ModeCode, 5, mode);
+        }
+
+        private uint SetFeature(byte code, uint maximum, uint target)
+        {
+            if (ReadFeature(code, maximum) == target) return target;
+            if (!Native.SetVCPFeature(Handle, code, target)) throw Native.LastError();
             uint actual = 0;
             for (int attempt = 0; attempt < 3; attempt++)
             {
                 Thread.Sleep(150);
-                actual = Read();
+                actual = ReadFeature(code, maximum);
                 if (actual == target) return actual;
             }
             throw new InvalidOperationException("Монитор не подтвердил изменение подсветки. Текущее значение: " + actual);
@@ -111,6 +171,15 @@ namespace ArdorRgbControl
             Native.PhysicalMonitor[] owned = monitors;
             monitors = null;
             if (owned != null && owned.Length > 0) Native.DestroyPhysicalMonitors((uint)owned.Length, owned);
+        }
+    }
+
+    internal sealed class LightSettings
+    {
+        internal uint Power, Color, Mode;
+        public override string ToString()
+        {
+            return "D0=" + Mode + "; D1=" + Color + "; D2=" + Power;
         }
     }
 
@@ -142,6 +211,8 @@ namespace ArdorRgbControl
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] internal string Description;
         }
         internal delegate bool EnumMonitorProc(IntPtr monitor, IntPtr dc, IntPtr rect, IntPtr data);
+        [DllImport("user32.dll")] internal static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+        [DllImport("user32.dll")] internal static extern bool SetProcessDPIAware();
         [DllImport("user32.dll", SetLastError = true)] internal static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, EnumMonitorProc callback, IntPtr data);
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] internal static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] internal static extern bool EnumDisplayDevices(string device, uint index, ref DisplayDevice result, uint flags);
@@ -155,117 +226,4 @@ namespace ArdorRgbControl
         internal static Exception LastError() { return new Win32Exception(Marshal.GetLastWin32Error()); }
     }
 
-    internal sealed class ControlWindow : Form
-    {
-        private readonly Label state;
-        private readonly Label detail;
-        private readonly Button on, off, refresh;
-        private bool busy;
-
-        internal ControlWindow()
-        {
-            Text = "ARDOR · Подсветка";
-            ClientSize = new Size(480, 310);
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false;
-            StartPosition = FormStartPosition.CenterScreen;
-            AutoScaleMode = AutoScaleMode.Dpi;
-            BackColor = Color.FromArgb(20, 23, 30);
-            ForeColor = Color.FromArgb(237, 240, 247);
-            Font = new Font("Segoe UI", 10);
-
-            AddLabel("ARDOR  /  AQ27H1", 26, 22, 425, 25, 10, Color.FromArgb(145, 158, 181));
-            AddLabel("Подсветка монитора", 24, 55, 430, 38, 22, ForeColor);
-            state = AddLabel("Проверяю подключение…", 26, 109, 425, 26, 13, Color.FromArgb(129, 221, 183));
-            detail = AddLabel("", 26, 143, 425, 48, 9, Color.FromArgb(173, 183, 201));
-            on = AddButton("Включить", 26, 199, 204, Color.FromArgb(40, 137, 108));
-            off = AddButton("Выключить", 246, 199, 204, Color.FromArgb(54, 61, 76));
-            refresh = AddButton("Обновить состояние", 26, 260, 204, BackColor);
-            refresh.Height = 28;
-            refresh.Font = new Font("Segoe UI", 9);
-            refresh.ForeColor = Color.FromArgb(173, 183, 201);
-            on.Click += async delegate { await Execute(true); };
-            off.Click += async delegate { await Execute(false); };
-            refresh.Click += async delegate { await Execute(null); };
-            Shown += async delegate { await Execute(null); };
-        }
-
-        private Label AddLabel(string text, int x, int y, int width, int height, float size, Color color)
-        {
-            Label label = new Label { Text = text, Left = x, Top = y, Width = width, Height = height, ForeColor = color, Font = new Font("Segoe UI", size) };
-            Controls.Add(label);
-            return label;
-        }
-
-        private Button AddButton(string text, int x, int y, int width, Color color)
-        {
-            Button button = new Button { Text = text, Left = x, Top = y, Width = width, Height = 44, FlatStyle = FlatStyle.Flat, BackColor = color, ForeColor = ForeColor, Cursor = Cursors.Hand, UseVisualStyleBackColor = false };
-            button.FlatAppearance.BorderSize = 0;
-            Controls.Add(button);
-            return button;
-        }
-
-        private async Task Execute(bool? enabled)
-        {
-            if (busy) return;
-            busy = true;
-            on.Enabled = off.Enabled = refresh.Enabled = false;
-            state.Text = enabled.HasValue ? "Отправляю команду…" : "Проверяю подключение…";
-            detail.Text = "";
-            try
-            {
-                uint value = await Task.Run(delegate
-                {
-                    using (MonitorConnection monitor = MonitorConnection.Open())
-                        return enabled.HasValue ? monitor.Set(enabled.Value) : monitor.Read();
-                });
-                if (IsDisposed) return;
-                state.Text = value == 0 ? "Подсветка выключена" : "Подсветка включена";
-                state.ForeColor = value == 0 ? Color.FromArgb(173, 183, 201) : Color.FromArgb(129, 221, 183);
-                detail.Text = "Состояние прочитано с монитора.";
-            }
-            catch (Exception error)
-            {
-                if (IsDisposed) return;
-                state.Text = "Не удалось связаться с монитором";
-                state.ForeColor = Color.FromArgb(255, 175, 148);
-                detail.Text = error.Message;
-            }
-            finally
-            {
-                busy = false;
-                if (!IsDisposed) on.Enabled = off.Enabled = refresh.Enabled = true;
-            }
-        }
-    }
-
-    internal static class Program
-    {
-        [STAThread]
-        private static int Main(string[] args)
-        {
-            if (args.Length > 0)
-            {
-                try
-                {
-                    if (args.Length != 1 || (args[0] != "--on" && args[0] != "--off" && args[0] != "--status" && args[0] != "--toggle"))
-                        throw new ArgumentException("Использование: ArdorRgbControl.exe [--on|--off|--status|--toggle]");
-                    using (MonitorConnection monitor = MonitorConnection.Open())
-                    {
-                        uint value = monitor.Read();
-                        if (args[0] == "--on") value = monitor.Set(true);
-                        if (args[0] == "--off") value = monitor.Set(false);
-                        if (args[0] == "--toggle") value = monitor.Set(value == 0);
-                        Console.WriteLine("AQ27H1 RGB: " + (value == 0 ? "OFF" : "ON") + " (0xD2=" + value + ")");
-                    }
-                    return 0;
-                }
-                catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
-            }
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new ControlWindow());
-            return 0;
-        }
-    }
 }
