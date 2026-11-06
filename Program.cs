@@ -14,6 +14,11 @@ namespace ArdorRgbControl {
   bool busy;
   const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
   internal TrayApp() {
+   ToolStripManager.Renderer = new DarkRenderer();
+   menu.Renderer = ToolStripManager.Renderer;
+   menu.Font = new Font("Segoe UI", 10f);
+   menu.BackColor = Color.FromArgb(22, 22, 28);
+   menu.ForeColor = Color.FromArgb(239, 232, 239);
    status.Enabled = false; menu.Items.Add(status); menu.Items.Add(new ToolStripSeparator());
    Add("Включить", delegate(MonitorConnection c) { c.Set(true); });
    Add("Выключить", delegate(MonitorConnection c) { c.Set(false); });
@@ -39,7 +44,7 @@ namespace ArdorRgbControl {
    };
    menu.Items.Add(startup);
    menu.Items.Add("Выход", null, delegate { if (!busy) ExitThread(); });
-   icon = new NotifyIcon { Icon = SystemIcons.Application, Text = "ARDOR — управление подсветкой", ContextMenuStrip = menu, Visible = true };
+   icon = new NotifyIcon { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath), Text = "ARDOR — управление подсветкой", ContextMenuStrip = menu, Visible = true };
    icon.DoubleClick += async delegate { await Execute(null); };
    var timer = new System.Windows.Forms.Timer { Interval = 100 };
    timer.Tick += async delegate { timer.Stop(); timer.Dispose(); await Execute(null); }; timer.Start();
@@ -70,7 +75,7 @@ namespace ArdorRgbControl {
     icon.ShowBalloonTip(5000, "ARDOR: не удалось выполнить команду", e.Message, ToolTipIcon.Warning);
    } finally { busy = false; foreach (ToolStripItem item in menu.Items) item.Enabled = true; status.Enabled = false; }
   }
-  protected override void ExitThreadCore() { icon.Visible = false; icon.Dispose(); menu.Dispose(); base.ExitThreadCore(); }
+  protected override void ExitThreadCore() { icon.Visible = false; var ownedIcon = icon.Icon; icon.Dispose(); if (ownedIcon != null) ownedIcon.Dispose(); menu.Dispose(); base.ExitThreadCore(); }
  }
  internal static class Program {
   [STAThread] static int Main(string[] args) {
@@ -88,3 +93,4 @@ namespace ArdorRgbControl {
   }
  }
 }
+
