@@ -11,7 +11,7 @@ using System.Windows.Forms;
 
 namespace ArdorRgbControl
 {
-    internal sealed class MonitorConnection : IDisposable
+    internal sealed class MonitorConnection : IDisposable, IRgbRawTransport, ILightControl
     {
         internal const byte RgbCode = 0xD2;
         internal const byte ModeCode = 0xD0;
@@ -92,6 +92,9 @@ namespace ArdorRgbControl
         {
             return ReadFeature(RgbCode, 100);
         }
+        uint ILightControl.Read() { return Read(); }
+        uint ILightControl.Set(bool enabled) { return Set(enabled); }
+        LightSettings ILightControl.ReadSettings() { return ReadSettings(); }
 
         internal uint ReadColor() { return ReadFeature(ColorCode, 8); }
         internal uint ReadMode() { return ReadFeature(ModeCode, 5); }
@@ -127,11 +130,17 @@ namespace ArdorRgbControl
 
         private uint ReadFeature(byte code, uint expectedMaximum)
         {
-            uint type, current, maximum;
+            return RgbProtocol.Read(this, code, expectedMaximum);
+        }
+
+        void IRgbRawTransport.Get(byte code, out uint type, out uint current, out uint maximum)
+        {
             if (!Native.GetVCPFeatureAndVCPFeatureReply(Handle, code, out type, out current, out maximum)) throw Native.LastError();
-            if (type != 1 || maximum != expectedMaximum || current > expectedMaximum)
-                throw new InvalidOperationException("Ответ RGB-параметра отличается от проверенного. Команда не отправлена.");
-            return current;
+        }
+
+        void IRgbRawTransport.Write(byte code, uint value)
+        {
+            if (!Native.SetVCPFeature(Handle, code, value)) throw Native.LastError();
         }
 
         internal uint Set(bool enabled)
@@ -154,16 +163,7 @@ namespace ArdorRgbControl
 
         private uint SetFeature(byte code, uint maximum, uint target)
         {
-            if (ReadFeature(code, maximum) == target) return target;
-            if (!Native.SetVCPFeature(Handle, code, target)) throw Native.LastError();
-            uint actual = 0;
-            for (int attempt = 0; attempt < 3; attempt++)
-            {
-                Thread.Sleep(150);
-                actual = ReadFeature(code, maximum);
-                if (actual == target) return actual;
-            }
-            throw new InvalidOperationException("Монитор не подтвердил изменение подсветки. Текущее значение: " + actual);
+            return RgbProtocol.Set(this, code, maximum, target);
         }
 
         public void Dispose()

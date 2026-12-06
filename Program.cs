@@ -96,8 +96,7 @@ namespace ArdorRgbControl {
     if (args[0] == "--help") { Console.WriteLine("--on | --off | --toggle | --status | --diag list | --diag snapshot | --diag diff | --diag series"); return 0; }
     if (args[0] != "--on" && args[0] != "--off" && args[0] != "--toggle" && args[0] != "--status") return 2;
     try { return DdcGate.Run(delegate { using (var c = MonitorConnection.Open()) {
-     switch(args[0]) { case "--on": c.Set(true); break; case "--off": c.Set(false); break; case "--toggle": c.Set(c.Read() == 0); break; }
-     Console.WriteLine(c.ReadSettings()); return 0;
+     Console.WriteLine(LightCommand.Execute(c, args[0])); return 0;
     } }); } catch(Exception e) { Console.Error.WriteLine(e.Message); return 1; }
    }
    bool created;

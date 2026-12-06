@@ -19,6 +19,24 @@ namespace ArdorRgbControl {
    }
    public void Dispose() { }
   }
+  sealed class FakeRgb : IRgbRawTransport {
+   internal readonly Dictionary<byte, uint> Values = new Dictionary<byte, uint> { { 0xD0, 1 }, { 0xD1, 2 }, { 0xD2, 0 } };
+   internal readonly Dictionary<byte, uint> Maximum = new Dictionary<byte, uint> { { 0xD0, 5 }, { 0xD1, 8 }, { 0xD2, 100 } };
+   internal uint Type = 1;
+   internal bool IgnoreWrites;
+   internal int Gets, Writes;
+   public void Get(byte code, out uint type, out uint current, out uint maximum) {
+    ++Gets; type = Type; current = Values[code]; maximum = Maximum[code];
+   }
+   public void Write(byte code, uint value) { ++Writes; if (!IgnoreWrites) Values[code] = value; }
+  }
+  sealed class FakeLight : ILightControl {
+   internal uint Power;
+   internal int Gets, Sets;
+   public uint Read() { ++Gets; return Power; }
+   public uint Set(bool enabled) { ++Sets; Power = enabled ? 100u : 0u; return Power; }
+   public LightSettings ReadSettings() { return new LightSettings { Power = Power, Color = 2, Mode = 1 }; }
+  }
   static int count;
   static void Check(bool value, string name) {
    if (!value) throw new Exception("FAILED: " + name);
@@ -35,6 +53,34 @@ namespace ArdorRgbControl {
   }
   [STAThread] static int Main() {
    try {
+    var rgb = new FakeRgb();
+    Check(RgbProtocol.Read(rgb, 0xD2, 100) == 0, "legacy RGB D2 reads off");
+    RgbProtocol.Set(rgb, 0xD2, 100, 100);
+    Check(rgb.Values[0xD2] == 100 && rgb.Writes == 1, "legacy RGB D2 writes on with readback");
+    RgbProtocol.Set(rgb, 0xD2, 100, 100);
+    Check(rgb.Writes == 1, "legacy RGB skips identical write");
+    for (uint color = 1; color <= 7; ++color) RgbProtocol.Set(rgb, 0xD1, 8, color);
+    Check(rgb.Values[0xD1] == 7, "legacy seven color values");
+    RgbProtocol.Set(rgb, 0xD0, 5, 3); RgbProtocol.Set(rgb, 0xD0, 5, 1);
+    Check(rgb.Values[0xD0] == 1, "legacy visible effect values 1 and 3");
+    int before = rgb.Writes; rgb.Type = 0;
+    Throws(delegate { RgbProtocol.Set(rgb, 0xD1, 8, 2); }, "wrong native type blocks RGB write");
+    Check(rgb.Writes == before, "type guard caused zero SET"); rgb.Type = 1;
+    rgb.Maximum[0xD1] = 9;
+    Throws(delegate { RgbProtocol.Set(rgb, 0xD1, 8, 2); }, "wrong maximum blocks RGB write");
+    Check(rgb.Writes == before, "maximum guard caused zero SET"); rgb.Maximum[0xD1] = 8;
+    rgb.IgnoreWrites = true;
+    Throws(delegate { RgbProtocol.Set(rgb, 0xD1, 8, 2); }, "RGB readback mismatch reported");
+    Check(rgb.Writes == before + 1, "readback mismatch does not repeat SET");
+    var light = new FakeLight();
+    Check(LightCommand.Execute(light, "--status").ToString() == "D0=1; D1=2; D2=0" && light.Sets == 0,
+     "legacy status output and zero SET");
+    LightCommand.Execute(light, "--on"); Check(light.Power == 100, "legacy --on");
+    LightCommand.Execute(light, "--toggle"); Check(light.Power == 0 && light.Gets == 1, "legacy --toggle");
+    LightCommand.Execute(light, "--off"); Check(light.Power == 0, "legacy --off");
+    int lightSets = light.Sets;
+    Throws(delegate { LightCommand.Execute(light, "--bogus"); }, "unknown flag rejected by command service");
+    Check(light.Sets == lightSets, "unknown flag caused zero SET");
     var probe = new FakeProbe { Capabilities = MonitorConnection.ExpectedCapabilities };
     var result = Capture(probe, "quick", delegate { return false; });
     Check((string)result["completion"] == "complete", "quick completes on fake");
