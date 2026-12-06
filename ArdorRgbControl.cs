@@ -16,7 +16,7 @@ namespace ArdorRgbControl
         internal const byte RgbCode = 0xD2;
         internal const byte ModeCode = 0xD0;
         internal const byte ColorCode = 0xD1;
-        private const string ExpectedCapabilities = "(prot(monitor)type(lcd)MStarcmds(01 02 03 07 0C E3 F3)vcp(02 04 05 08 10 12 14(05 08 0B 0C) 16 18 1A 52 60( 11 12 0F 10) AA(01 02) AC AE B2 B6 C6 C8 C9 D6(01 04 05) DC(00 02 03 05 ) DF FD)mccs_ver(2.1)mswhql(1))";
+        internal const string ExpectedCapabilities = "(prot(monitor)type(lcd)MStarcmds(01 02 03 07 0C E3 F3)vcp(02 04 05 08 10 12 14(05 08 0B 0C) 16 18 1A 52 60( 11 12 0F 10) AA(01 02) AC AE B2 B6 C6 C8 C9 D6(01 04 05) DC(00 02 03 05 ) DF FD)mccs_ver(2.1)mswhql(1))";
         private Native.PhysicalMonitor[] monitors;
         private IntPtr logicalMonitor;
 

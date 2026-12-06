@@ -3,6 +3,8 @@ using System.Drawing;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using System.IO;
+using System.Text;
 using Microsoft.Win32;
 
 namespace ArdorRgbControl {
@@ -11,6 +13,7 @@ namespace ArdorRgbControl {
   readonly ContextMenuStrip menu = new ContextMenuStrip();
   readonly ToolStripMenuItem status = new ToolStripMenuItem("Чтение состояния…");
   readonly ToolStripMenuItem startup = new ToolStripMenuItem("Запускать вместе с Windows");
+  MonitorCenterForm panel;
   bool busy;
   const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
   internal TrayApp() {
@@ -34,6 +37,10 @@ namespace ArdorRgbControl {
    AddMode(modes, "Статичное свечение", 1); AddMode(modes, "Дыхание", 3);
    menu.Items.Add(new ToolStripSeparator());
    Add("Обновить состояние", null);
+   menu.Items.Add("Панель монитора…", null, delegate {
+    if (panel == null || panel.IsDisposed) panel = new MonitorCenterForm();
+    panel.Show(); panel.Activate();
+   });
    using (var key = Registry.CurrentUser.OpenSubKey(RunKey)) startup.Checked = key != null && key.GetValue("ArdorRgbControl") != null;
    startup.Click += delegate {
     try { using (var key = Registry.CurrentUser.CreateSubKey(RunKey)) {
@@ -60,7 +67,7 @@ namespace ArdorRgbControl {
    if (busy) return; busy = true; status.Text = "Связь с монитором…";
    foreach (ToolStripItem item in menu.Items) item.Enabled = false;
    try {
-    var state = await Task.Run(delegate { using (var c = MonitorConnection.Open()) { if (action != null) action(c); return c.ReadSettings(); } });
+    var state = await Task.Run(delegate { return DdcGate.Run(delegate { using (var c = MonitorConnection.Open()) { if (action != null) action(c); return c.ReadSettings(); } }); });
     status.Text = state.Power == 0 ? "Подсветка выключена" : "Подсветка включена";
     icon.Text = "ARDOR — " + status.Text.ToLowerInvariant();
     foreach (ToolStripItem entry in menu.Items) {
@@ -75,15 +82,23 @@ namespace ArdorRgbControl {
     icon.ShowBalloonTip(5000, "ARDOR: не удалось выполнить команду", e.Message, ToolTipIcon.Warning);
    } finally { busy = false; foreach (ToolStripItem item in menu.Items) item.Enabled = true; status.Enabled = false; }
   }
-  protected override void ExitThreadCore() { icon.Visible = false; var ownedIcon = icon.Icon; icon.Dispose(); if (ownedIcon != null) ownedIcon.Dispose(); menu.Dispose(); base.ExitThreadCore(); }
+  protected override void ExitThreadCore() { if (panel != null) panel.Dispose(); icon.Visible = false; var ownedIcon = icon.Icon; icon.Dispose(); if (ownedIcon != null) ownedIcon.Dispose(); menu.Dispose(); base.ExitThreadCore(); }
  }
  internal static class Program {
   [STAThread] static int Main(string[] args) {
    if (args.Length > 0) {
-    try { using (var c = MonitorConnection.Open()) {
-     switch(args[0]) { case "--on": c.Set(true); break; case "--off": c.Set(false); break; case "--toggle": c.Set(c.Read() == 0); break; case "--status": break; default: return 2; }
+    try { Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true }); }
+    catch (IOException) { }
+    try { Console.SetError(new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true }); }
+    catch (IOException) { }
+    if (args[0] == "--diag-worker" && args.Length == 4) return DiagnosticRunner.Worker(args[1], args[2], args[3]);
+    if (args[0] == "--diag") return DiagnosticCli.Run(args);
+    if (args[0] == "--help") { Console.WriteLine("--on | --off | --toggle | --status | --diag list | --diag snapshot | --diag diff | --diag series"); return 0; }
+    if (args[0] != "--on" && args[0] != "--off" && args[0] != "--toggle" && args[0] != "--status") return 2;
+    try { return DdcGate.Run(delegate { using (var c = MonitorConnection.Open()) {
+     switch(args[0]) { case "--on": c.Set(true); break; case "--off": c.Set(false); break; case "--toggle": c.Set(c.Read() == 0); break; }
      Console.WriteLine(c.ReadSettings()); return 0;
-    } } catch(Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+    } }); } catch(Exception e) { Console.Error.WriteLine(e.Message); return 1; }
    }
    bool created;
    using (var mutex = new Mutex(true, @"Local\ArdorRgbControl.Tray", out created)) {
